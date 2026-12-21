@@ -17,7 +17,7 @@ namespace Catalyst.Tests
     // so such a model keeps using the old tables for its whole life.
     public class SpotterModelFormatTests
     {
-        private static readonly MessagePackSerializerOptions Lz4Standard = MessagePackSerializerOptions.Standard.WithCompression(MessagePackCompression.Lz4Block);
+        private static readonly MessagePackSerializerOptions Lz4Standard = MessagePackSerializerOptions.Default.WithLz4Block(maxDecompressedSize: int.MaxValue);
 
         private static string[] EntityValues(IDocument doc) =>
             doc.SelectMany(span => span.GetEntities()).Select(e => e.Value).OrderBy(v => v).ToArray();

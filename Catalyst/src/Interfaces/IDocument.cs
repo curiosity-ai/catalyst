@@ -11,7 +11,8 @@ namespace Catalyst
     /// <summary>
     /// Represents a document that can be processed by Catalyst.
     /// </summary>
-    [MessagePack.Union(0, typeof(Document))]
+    [MessagePack.MessagePackObject]
+    [MessagePack.UnionTag(typeof(Document), 0)]
     public interface IDocument : IEnumerable<Span>
     {
         /// <summary>

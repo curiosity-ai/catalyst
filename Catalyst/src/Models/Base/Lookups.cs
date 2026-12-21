@@ -11,7 +11,7 @@ namespace Catalyst.Models
     [MessagePackObject]
     public class Lookups
     {
-        internal static readonly MessagePackSerializerOptions LZ4Standard = MessagePackSerializerOptions.Standard.WithCompression(MessagePackCompression.Lz4Block);
+        internal static readonly MessagePackSerializerOptions LZ4Standard = MessagePackSerializerOptions.Default.WithLz4Block(maxDecompressedSize: int.MaxValue);
 
         public Lookups(string name, Language language, string cache, Dictionary<ulong, Entry> entries)
         {

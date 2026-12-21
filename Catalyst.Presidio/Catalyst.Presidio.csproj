@@ -12,8 +12,9 @@
   </PropertyGroup>
 
   <ItemGroup>
-    <PackageReference Include="Mosaik.Core" Version="26.8.3972" />
-    <PackageReference Include="MessagePack" Version="3.1.8" />
+    <PackageReference Include="Mosaik.Core" Version="26.12.9688" />
+    <PackageReference Include="MessagePack" Version="4.1.1" />
+    <PackageReference Include="MessagePack.LZ4" Version="4.1.1" />
   </ItemGroup>
 
   <ItemGroup>
