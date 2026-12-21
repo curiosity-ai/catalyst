@@ -7,7 +7,7 @@ namespace Catalyst
 {
     public abstract class StorableObjectV2<TModel, TData> : StorableObject<TModel, TData> where TData : StorableObjectData, new()
     {
-        private static readonly MessagePackSerializerOptions LZ4Standard = MessagePackSerializerOptions.Standard.WithCompression(MessagePackCompression.Lz4Block);
+        private static readonly MessagePackSerializerOptions LZ4Standard = MessagePackSerializerOptions.Default.WithLz4Block(maxDecompressedSize: int.MaxValue);
 
         public StorableObjectV2(Language language, int version, string tag = "", bool compress = true) : base(language, version, tag, compress)
         {

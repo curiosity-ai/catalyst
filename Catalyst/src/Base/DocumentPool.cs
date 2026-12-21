@@ -1,5 +1,6 @@
 ﻿using MessagePack;
 using Mosaik.Core;
+using SerializerFoundation;
 using System;
 using System.Buffers;
 using System.Collections.Concurrent;
@@ -379,7 +380,7 @@ namespace Catalyst
         /// (or by the <see cref="Document"/> formatter) into a pooled document.
         /// </summary>
         /// <param name="stream">The stream to read from.</param>
-        /// <param name="options">Serializer options; <see cref="MessagePackSerializerOptions.Standard"/> when null.</param>
+        /// <param name="options">Serializer options; <see cref="MessagePackSerializerOptions.Default"/> when null.</param>
         /// <returns>A document the caller must hand back with <see cref="Return"/>.</returns>
         public PooledDocument RentFromMessagePack(Stream stream, MessagePackSerializerOptions options = null)
         {
@@ -409,31 +410,25 @@ namespace Catalyst
         /// (or by the <see cref="Document"/> formatter) into a pooled document.
         /// </summary>
         /// <param name="bytes">The bytes to read from.</param>
-        /// <param name="options">Serializer options; <see cref="MessagePackSerializerOptions.Standard"/> when null.</param>
+        /// <param name="options">Serializer options; <see cref="MessagePackSerializerOptions.Default"/> when null.</param>
         /// <returns>A document the caller must hand back with <see cref="Return"/>.</returns>
         public PooledDocument RentFromMessagePack(ReadOnlyMemory<byte> bytes, MessagePackSerializerOptions options = null)
         {
-            var reader = new MessagePackReader(bytes);
+            var reader = new ReadOnlySpanReadBuffer(bytes.Span);
 
             return RentFromMessagePack(ref reader, options);
         }
 
         /// <summary>
-        /// Reads a document with an existing <see cref="MessagePackReader"/>, for callers reading it out of a
-        /// larger message.
+        /// Reads a document out of an existing read buffer, for callers reading it out of a larger message.
         /// </summary>
         /// <param name="reader">The reader to read from.</param>
-        /// <param name="options">Serializer options; <see cref="MessagePackSerializerOptions.Standard"/> when null.</param>
+        /// <param name="options">Serializer options; <see cref="MessagePackSerializerOptions.Default"/> when null.</param>
         /// <returns>A document the caller must hand back with <see cref="Return"/>.</returns>
-        public PooledDocument RentFromMessagePack(ref MessagePackReader reader, MessagePackSerializerOptions options = null)
+        public PooledDocument RentFromMessagePack<TReadBuffer>(ref TReadBuffer reader, MessagePackSerializerOptions options = null)
+            where TReadBuffer : struct, IReadBuffer, allows ref struct
         {
-            options ??= MessagePackSerializerOptions.Standard;
-
-            var resolver          = options.Resolver;
-            var languageFormatter = resolver.GetFormatterWithVerify<Language>();
-            var uidFormatter      = resolver.GetFormatterWithVerify<UID128>();
-            var posFormatter      = resolver.GetFormatterWithVerify<PartOfSpeech>();
-            var tagFormatter      = resolver.GetFormatterWithVerify<EntityTag>();
+            options = PooledDocument.ForEmbeddedValues(options);
 
             var document = RentEmpty();
 
@@ -445,7 +440,7 @@ namespace Catalyst
                 {
                     switch (field)
                     {
-                        case 0: document.Language = languageFormatter.Deserialize(ref reader, options); break;
+                        case 0: document.Language = MessagePackSerializer.Deserialize<TReadBuffer, Language>(ref reader, options); break;
                         case 1: document.Value = reader.ReadString(); break;
 
                         case 2:
@@ -478,7 +473,7 @@ namespace Catalyst
                                                 for (int b = 2; b < bounds; b++) { reader.Skip(); }
                                                 break;
                                             }
-                                            case 1: token.Tag = posFormatter.Deserialize(ref reader, options); break;
+                                            case 1: token.Tag = MessagePackSerializer.Deserialize<TReadBuffer, PartOfSpeech>(ref reader, options); break;
                                             case 2: token.Hash = reader.ReadInt32(); break;
                                             case 3: token.IgnoreCaseHash = reader.ReadInt32(); break;
                                             case 4: token.Head = reader.ReadInt32(); break;
@@ -515,7 +510,7 @@ namespace Catalyst
                         }
 
                         case 4: ReadStringMap(ref reader, document.Metadata); break;
-                        case 5: document.UID = uidFormatter.Deserialize(ref reader, options); break;
+                        case 5: document.UID = MessagePackSerializer.Deserialize<TReadBuffer, UID128>(ref reader, options); break;
 
                         case 6:
                         {
@@ -556,7 +551,7 @@ namespace Catalyst
                                                 switch (m)
                                                 {
                                                     case 0: entity.Type = reader.ReadString(); break;
-                                                    case 1: entity.Tag = tagFormatter.Deserialize(ref reader, options); break;
+                                                    case 1: entity.Tag = MessagePackSerializer.Deserialize<TReadBuffer, EntityTag>(ref reader, options); break;
                                                     case 2:
                                                     {
                                                         if (reader.TryReadNil()) { entity.Metadata = null; }
@@ -568,7 +563,7 @@ namespace Catalyst
                                                         }
                                                         break;
                                                     }
-                                                    case 3: entity.TargetUID = uidFormatter.Deserialize(ref reader, options); break;
+                                                    case 3: entity.TargetUID = MessagePackSerializer.Deserialize<TReadBuffer, UID128>(ref reader, options); break;
                                                     default: reader.Skip(); break;
                                                 }
                                             }
@@ -821,14 +816,16 @@ namespace Catalyst
             m_bufferWriters.Return(buffer, written > MAXIMUM_POOLED_BUFFER_SIZE ? int.MaxValue : 0);
         }
 
-        private void ReadStringMap(ref MessagePackReader reader, Dictionary<string, string> map)
+        private void ReadStringMap<TReadBuffer>(ref TReadBuffer reader, Dictionary<string, string> map)
+            where TReadBuffer : struct, IReadBuffer, allows ref struct
         {
             if (reader.TryReadNil()) return;
 
             ReadStringMapEntries(ref reader, map);
         }
 
-        private static void ReadStringMapEntries(ref MessagePackReader reader, Dictionary<string, string> map)
+        private static void ReadStringMapEntries<TReadBuffer>(ref TReadBuffer reader, Dictionary<string, string> map)
+            where TReadBuffer : struct, IReadBuffer, allows ref struct
         {
             int count = reader.ReadMapHeader();
 

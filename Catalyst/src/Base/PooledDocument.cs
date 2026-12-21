@@ -1,9 +1,11 @@
 using MessagePack;
 using Mosaik.Core;
+using SerializerFoundation;
 using System;
 using System.Buffers;
 using System.Collections.Generic;
 using System.IO;
+using System.Text;
 
 namespace Catalyst
 {
@@ -229,7 +231,7 @@ namespace Catalyst
         /// <see cref="DocumentPool.RentFromMessagePack(Stream, MessagePackSerializerOptions)"/>.
         /// </summary>
         /// <param name="stream">The stream to write to.</param>
-        /// <param name="options">Serializer options; <see cref="MessagePackSerializerOptions.Standard"/> when null.</param>
+        /// <param name="options">Serializer options; <see cref="MessagePackSerializerOptions.Default"/> when null.</param>
         public void SerializeAsMessagePack(Stream stream, MessagePackSerializerOptions options = null)
         {
             var buffer = m_pool.RentBufferWriter();
@@ -251,153 +253,189 @@ namespace Catalyst
         /// <see cref="Document"/> formatter produces.
         /// </summary>
         /// <param name="buffer">The buffer to write to.</param>
-        /// <param name="options">Serializer options; <see cref="MessagePackSerializerOptions.Standard"/> when null.</param>
+        /// <param name="options">Serializer options; <see cref="MessagePackSerializerOptions.Default"/> when null.</param>
         public void SerializeAsMessagePack(IBufferWriter<byte> buffer, MessagePackSerializerOptions options = null)
         {
-            var writer = new MessagePackWriter(buffer);
+            var writeBuffer = new BufferWriterWriteBuffer(buffer);
 
-            SerializeAsMessagePack(ref writer, options);
+            try
+            {
+                SerializeAsMessagePack(ref writeBuffer, options);
 
-            writer.Flush();
+                writeBuffer.Flush();
+            }
+            finally
+            {
+                writeBuffer.Dispose();
+            }
         }
 
         /// <summary>
-        /// Writes this document with an existing <see cref="MessagePackWriter"/>, for callers embedding the
-        /// document inside a larger message.
+        /// Writes this document into an existing write buffer, for callers embedding the document inside a
+        /// larger message.
         /// </summary>
-        /// <param name="writer">The writer to write to.</param>
-        /// <param name="options">Serializer options; <see cref="MessagePackSerializerOptions.Standard"/> when null.</param>
-        public void SerializeAsMessagePack(ref MessagePackWriter writer, MessagePackSerializerOptions options = null)
+        /// <param name="buffer">The buffer to write to.</param>
+        /// <param name="options">Serializer options; <see cref="MessagePackSerializerOptions.Default"/> when null.</param>
+        public void SerializeAsMessagePack<TWriteBuffer>(ref TWriteBuffer buffer, MessagePackSerializerOptions options = null)
+            where TWriteBuffer : struct, IWriteBuffer, allows ref struct
         {
-            options ??= MessagePackSerializerOptions.Standard;
+            options = ForEmbeddedValues(options);
 
-            var resolver          = options.Resolver;
-            var languageFormatter = resolver.GetFormatterWithVerify<Language>();
-            var uidFormatter      = resolver.GetFormatterWithVerify<UID.UID128>();
-            var posFormatter      = resolver.GetFormatterWithVerify<PartOfSpeech>();
-            var tagFormatter      = resolver.GetFormatterWithVerify<EntityTag>();
+            buffer.WriteArrayHeader(9);
 
-            writer.WriteArrayHeader(9);
-
-            languageFormatter.Serialize(ref writer, Language, options);
+            MessagePackSerializer.Serialize(ref buffer, Language, options);
 
             //Written from the span so a document over a slice of a larger buffer is not turned into a string
-            if (IsValueNull) { writer.WriteNil(); } else { writer.Write(ValueAsSpan); }
+            if (IsValueNull) { buffer.WriteNil(); } else { WriteString(ref buffer, ValueAsSpan); }
 
-            writer.WriteArrayHeader(TokensData.Count);
+            buffer.WriteArrayHeader(TokensData.Count);
             for (int i = 0; i < TokensData.Count; i++)
             {
                 var spanData = TokensData[i];
 
-                writer.WriteArrayHeader(spanData.Count);
+                buffer.WriteArrayHeader(spanData.Count);
                 for (int j = 0; j < spanData.Count; j++)
                 {
                     var td = spanData[j];
 
                     //Written field by field rather than through the TokenData formatter, whose Bounds
                     //getter allocates an int[2] per token.
-                    writer.WriteArrayHeader(8);
-                    writer.WriteArrayHeader(2);
-                    writer.Write(td.LowerBound);
-                    writer.Write(td.UpperBound);
-                    posFormatter.Serialize(ref writer, td.Tag, options);
-                    writer.Write(td.Hash);
-                    writer.Write(td.IgnoreCaseHash);
-                    writer.Write(td.Head);
-                    writer.Write(td.Frequency);
-                    writer.Write(td.DependencyType);
-                    writer.Write(td.Replacement);
+                    buffer.WriteArrayHeader(8);
+                    buffer.WriteArrayHeader(2);
+                    buffer.WriteInt32(td.LowerBound);
+                    buffer.WriteInt32(td.UpperBound);
+                    MessagePackSerializer.Serialize(ref buffer, td.Tag, options);
+                    buffer.WriteInt32(td.Hash);
+                    buffer.WriteInt32(td.IgnoreCaseHash);
+                    buffer.WriteInt32(td.Head);
+                    buffer.WriteSingle(td.Frequency);
+                    buffer.WriteString(td.DependencyType);
+                    buffer.WriteString(td.Replacement);
                 }
             }
 
-            writer.WriteArrayHeader(SpanBounds.Count);
+            buffer.WriteArrayHeader(SpanBounds.Count);
             for (int i = 0; i < SpanBounds.Count; i++)
             {
                 var bounds = SpanBounds[i];
 
-                writer.WriteArrayHeader(bounds.Length);
+                buffer.WriteArrayHeader(bounds.Length);
                 for (int j = 0; j < bounds.Length; j++)
                 {
-                    writer.Write(bounds[j]);
+                    buffer.WriteInt32(bounds[j]);
                 }
             }
 
-            WriteStringMap(ref writer, Metadata);
+            WriteStringMap(ref buffer, Metadata);
 
-            uidFormatter.Serialize(ref writer, UID, options);
+            MessagePackSerializer.Serialize(ref buffer, UID, options);
 
             if (Labels is null)
             {
-                writer.WriteNil();
+                buffer.WriteNil();
             }
             else
             {
-                writer.WriteArrayHeader(Labels.Count);
+                buffer.WriteArrayHeader(Labels.Count);
                 for (int i = 0; i < Labels.Count; i++)
                 {
-                    writer.Write(Labels[i]);
+                    buffer.WriteString(Labels[i]);
                 }
             }
 
             if (EntityData is null)
             {
-                writer.WriteNil();
+                buffer.WriteNil();
             }
             else
             {
-                writer.WriteMapHeader(EntityData.Count);
+                buffer.WriteMapHeader(EntityData.Count);
                 foreach (var kv in EntityData)
                 {
-                    writer.Write(kv.Key);
+                    buffer.WriteInt64(kv.Key);
 
                     if (kv.Value is null)
                     {
-                        writer.WriteNil();
+                        buffer.WriteNil();
                         continue;
                     }
 
-                    writer.WriteArrayHeader(kv.Value.Count);
+                    buffer.WriteArrayHeader(kv.Value.Count);
                     for (int i = 0; i < kv.Value.Count; i++)
                     {
                         var et = kv.Value[i];
 
-                        writer.WriteArrayHeader(4);
-                        writer.Write(et.Type);
-                        tagFormatter.Serialize(ref writer, et.Tag, options);
-                        WriteStringMap(ref writer, et.Metadata);
-                        uidFormatter.Serialize(ref writer, et.TargetUID, options);
+                        buffer.WriteArrayHeader(4);
+                        buffer.WriteString(et.Type);
+                        MessagePackSerializer.Serialize(ref buffer, et.Tag, options);
+                        WriteStringMap(ref buffer, et.Metadata);
+                        MessagePackSerializer.Serialize(ref buffer, et.TargetUID, options);
                     }
                 }
             }
 
             if (TokenMetadata is null)
             {
-                writer.WriteNil();
+                buffer.WriteNil();
             }
             else
             {
-                writer.WriteMapHeader(TokenMetadata.Count);
+                buffer.WriteMapHeader(TokenMetadata.Count);
                 foreach (var kv in TokenMetadata)
                 {
-                    writer.Write(kv.Key);
-                    WriteStringMap(ref writer, kv.Value);
+                    buffer.WriteInt64(kv.Key);
+                    WriteStringMap(ref buffer, kv.Value);
                 }
             }
         }
 
-        private static void WriteStringMap(ref MessagePackWriter writer, Dictionary<string, string> map)
+        /// <summary>
+        /// The options the embedded values (language, tags, UIDs) are written and read with: a compressing
+        /// processor applies to a whole message, never to a value inside one.
+        /// </summary>
+        internal static MessagePackSerializerOptions ForEmbeddedValues(MessagePackSerializerOptions options)
+        {
+            options ??= MessagePackSerializerOptions.Default;
+
+            return options.MessageProcessor is null && !options.RejectTrailingData
+                ? options
+                : options with { MessageProcessor = null, RejectTrailingData = false };
+        }
+
+        private static void WriteString<TWriteBuffer>(ref TWriteBuffer buffer, ReadOnlySpan<char> value)
+            where TWriteBuffer : struct, IWriteBuffer, allows ref struct
+        {
+            var    length = Encoding.UTF8.GetByteCount(value);
+            byte[] rented = null;
+
+            Span<byte> utf8 = length <= 512 ? stackalloc byte[512] : (rented = ArrayPool<byte>.Shared.Rent(length));
+
+            try
+            {
+                var written = Encoding.UTF8.GetBytes(value, utf8);
+
+                buffer.WriteString(utf8.Slice(0, written));
+            }
+            finally
+            {
+                if (rented is object) ArrayPool<byte>.Shared.Return(rented);
+            }
+        }
+
+        private static void WriteStringMap<TWriteBuffer>(ref TWriteBuffer buffer, Dictionary<string, string> map)
+            where TWriteBuffer : struct, IWriteBuffer, allows ref struct
         {
             if (map is null)
             {
-                writer.WriteNil();
+                buffer.WriteNil();
                 return;
             }
 
-            writer.WriteMapHeader(map.Count);
+            buffer.WriteMapHeader(map.Count);
             foreach (var kv in map)
             {
-                writer.Write(kv.Key);
-                writer.Write(kv.Value);
+                buffer.WriteString(kv.Key);
+                buffer.WriteString(kv.Value);
             }
         }
 
