@@ -587,6 +587,11 @@ namespace Catalyst
                         sd = await SentenceDetector.FromStoreAsync(Language.English, -1, "");
                         p.Add(sd);
                     }
+                    catch when (language is Language.Chinese or Language.Japanese or Language.Khmer or Language.Burmese or Language.Urdu)
+                    {
+                        //These end their sentences with a mark of their own, which the detector knows without a model
+                        p.Add(new SentenceDetector(language, 0));
+                    }
                     catch
                     {
                         Logger.LogWarning("Could not find sentence detector model for language {LANGUAGE}. Continuing without one", Language.English);

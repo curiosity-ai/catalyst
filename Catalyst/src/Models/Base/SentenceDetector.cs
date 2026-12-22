@@ -3,6 +3,7 @@ using Microsoft.Extensions.Logging;
 using Mosaik.Core;
 using System;
 using System.Collections.Generic;
+using System.Globalization;
 using System.Linq;
 using System.Runtime.CompilerServices;
 using System.Threading.Tasks;
@@ -111,14 +112,31 @@ namespace Catalyst.Models
 
             Span<int> features = stackalloc int[27];
 
+            var weights = Data?.Weights; //Null without a trained model, which leaves only the marks that are not ambiguous
+
             for (int i = padding + 1; i < N - padding - 1; i++) //Skip BeginTokens and EndTokens, and first and last token of sentence
             {
                 if (paddedTokens[i].ValueAsSpan.IsSentencePunctuation())
                 {
-                    GetFeatures(paddedTokens, i, features);
-                    isSentenceEnd[i] = PredictTagFromFeatures(features, Data.Weights);
+                    if (EndsWithSentenceTerminator(paddedTokens[i].ValueAsSpan) || (weights is null && EndsWithExclamationOrQuestion(paddedTokens[i].ValueAsSpan)))
+                    {
+                        // No model needed for these, and no model knows the ones outside of ASCII. The sentence takes along the quotes
+                        // and brackets it closes: "「そうですか。」" is one sentence.
+                        while (i + 1 < N - padding && IsClosing(paddedTokens[i + 1].ValueAsSpan)) { i++; }
+                        isSentenceEnd[i] = true;
+                    }
+                    else if (weights is object && !IsThaiAbbreviation(paddedTokens[i - 1].ValueAsSpan, paddedTokens[i].ValueAsSpan))
+                    {
+                        GetFeatures(paddedTokens, i, features);
+                        isSentenceEnd[i] = PredictTagFromFeatures(features, weights);
+                    }
                 }
                 cancellationToken.ThrowIfCancellationRequested();
+            }
+
+            if (ThaiSentences.HasThai(text))
+            {
+                ThaiSentences.FindEnds(text, tokensBegins, tokensEnds, Language == Language.Thai || document.Language == Language.Thai, isSentenceEnd.Slice(padding, tokens.Length));
             }
 
             document.Clear();
@@ -259,6 +277,22 @@ namespace Catalyst.Models
             ArrayPool<Token>.Shared.Return(rentedPaddedTokens);
         }
 
+        private static bool EndsWithSentenceTerminator(ReadOnlySpan<char> token) => token.Length > 0 && CharacterClasses.SentenceTerminators.Contains(token[token.Length - 1]);
+
+        private static bool EndsWithExclamationOrQuestion(ReadOnlySpan<char> token) => token.Length > 0 && token[token.Length - 1] is ('!' or '?');
+
+        // Thai ends its sentences with a space (see ThaiSentences): a full stop after a Thai letter abbreviates, like in "พ.ศ. 2560".
+        private static bool IsThaiAbbreviation(ReadOnlySpan<char> previous, ReadOnlySpan<char> token)
+        {
+            return token.Length == 1 && token[0] == '.' && previous.Length > 0 && UnspacedScripts.Of(previous[previous.Length - 1]) == UnspacedScript.Thai;
+        }
+
+        private static bool IsClosing(ReadOnlySpan<char> token)
+        {
+            return token.Length == 1 && (CharUnicodeInfo.GetUnicodeCategory(token[0]) is UnicodeCategory.ClosePunctuation or UnicodeCategory.FinalQuotePunctuation
+                                         || EndsWithSentenceTerminator(token) || EndsWithExclamationOrQuestion(token));
+        }
+
         public IEnumerable<IToken> SentenceDetectorTokenizer(string input)
         {
             return Tokenizer.Parse(input);
@@ -282,7 +316,8 @@ namespace Catalyst.Models
                 sw.Start();
 
                 double correct = 0, total = 0, totalTokens = 0; bool first = true;
-                var filteredSentences = sentences.Where(s => s.Count > 5 && s.Last().IsPunctuation == true);
+                // Sentences that end in a mark the detector decides by rule teach the model nothing about the ambiguous ones.
+                var filteredSentences = sentences.Where(s => s.Count > 5 && s.Last().IsPunctuation == true && !EndsWithSentenceTerminator(s.Last().Value));
 
                 foreach (var tokens in filteredSentences)
                 {

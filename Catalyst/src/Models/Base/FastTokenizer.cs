@@ -39,6 +39,11 @@ namespace Catalyst.Models
         private CompactHash32Set[] _customSimpleSpecialCases;
         private ReaderWriterLockSlim _lockSpecialCases = new();
 
+        // Takes over any text with words that are not separated by spaces (Chinese, Japanese, Thai, ...), whatever
+        // the language of this tokenizer. Created the first time such a text shows up; it holds no state besides
+        // the reference to this tokenizer, so two threads racing to create it is harmless.
+        private UnspacedTokenizer _unspacedTokenizer;
+
         /// <summary>
         /// Asynchronously loads a <see cref="FastTokenizer"/> from the store.
         /// </summary>
@@ -208,330 +213,32 @@ namespace Catalyst.Models
         public void Parse(Span span, CancellationToken cancellationToken = default)
         {
             var sw = ValueStopwatch.StartNew();
-            var timeout = Timeout;
+            var textSpan = span.ValueAsSpan;
 
             _lockSpecialCases.EnterReadLock();
             try
             {
-                var customSpecialCases = _customSpecialCases;
-                var customSimpleSpecialCases = _customSimpleSpecialCases;
-                var baseSpecialCases = _baseSpecialCases;
-
-                //TODO: Finish conversion to tokenize also on BracketsCharacters
-
-                //var separators = CharacterClasses.WhitespacesAndBracketsCharacters;
-                var separators = CharacterClasses.WhitespaceCharacters;
-                var textSpan = span.ValueAsSpan;
-
-                bool hasEmoji = false;
-
-                for (int i = 0; i < textSpan.Length - 1; i++)
-                {
-                    if (textSpan.Slice(i).IsEmoji(out _))
-                    {
-                        hasEmoji = true; break;
-                    }
-                }
-
-                var rentedSplitPoints = ArrayPool<SplitPoint>.Shared.Rent(textSpan.Length / 4);
-                rentedSplitPoints.AsSpan().Fill(default);
-                var splitPoints = rentedSplitPoints;
-
+                SplitPoint[] rentedSplitPoints;
+                SplitPoint[] splitPoints;
                 var splitPointsCount = 0;
-                var infixLocation = _infixLocation ??= new List<(int index, int length)>();
 
-                int offset = 0, sufix_offset = 0;
-                int checkEvery = 0;
-                while (true)
+                int unspacedBegin = UnspacedScripts.IndexOf(textSpan);
+
+                if (unspacedBegin < 0)
                 {
-                    if (splitPointsCount > textSpan.Length)
-                    {
-                        throw new InvalidOperationException(); //If we found more splitting points than actual characters on the span, we hit a bug in the tokenizer
-                    }
-
-                    if (checkEvery++ % 1024 == 0)
-                    {
-                        if (timeout.Ticks > 0 && sw.GetElapsedTime() > timeout)
-                        {
-                            throw new TaskCanceledException("Timeout while parsing document");
-                        }
-                        cancellationToken.ThrowIfCancellationRequested();
-                    }
-
-                    offset += sufix_offset;
-                    sufix_offset = 0;
-                    if (offset > textSpan.Length) { break; }
-                    
-                    var splitPoint = textSpan.IndexOfAny(separators, offset);
-
-                    ReadOnlySpan<char> candidate;
-
-                    //TODO: Finish conversion to tokenize also on BracketsCharacters
-                    //if (splitPoint >= 0)
-                    //{
-                    //    var c = textSpan[splitPoint];
-                    //    switch (c)
-                    //    {
-                    //        case '(':
-                    //        case ')':
-                    //        case '[':
-                    //        case ']':
-                    //        case '{':
-                    //        case '}':
-                    //        {
-                    //            AddSplitPoint(ref splitPoints, ref splitPointsCount, offset, splitPoint, SplitPointReason.Parenthesis);
-                    //            offset++; continue;
-                    //        }
-                    //    }
-                    //}
-
-
-                    if (splitPoint == offset)
-                    {
-                        //Happens on sequential separators
-                        offset++; continue;
-                    }
-
-                    if (splitPoint < 0)
-                    {
-                        candidate = textSpan.Slice(offset);
-                        splitPoint = offset + candidate.Length;
-                        if (candidate.Length == 0) { break; }
-                    }
-                    else
-                    {
-                        candidate = textSpan.Slice(offset, splitPoint - offset);
-                    }
-
-                    //Special case to split also at emojis
-                    if (hasEmoji)
-                    {
-                        for (int i = 0; i < (candidate.Length - 1); i++)
-                        {
-                            if (candidate.Slice(i).IsEmoji(out var emojiLength))
-                            {
-                                if (i == 0)
-                                {
-                                    splitPoint = offset + emojiLength - 1;
-                                    candidate = candidate.Slice(0, emojiLength);
-                                }
-                                else
-                                {
-                                    // The word ends right before the emoji, so the split point is the emoji's first char.
-                                    // Nothing sits between the two, unlike the whitespace a split point normally names,
-                                    // so the one char the loop skips past a split point is given back here. Ending the
-                                    // word one char earlier instead would drop its last letter ("door😀" -> "doo").
-                                    splitPoint = offset + i;
-                                    sufix_offset = -1;
-                                    candidate = candidate.Slice(0, i);
-                                }
-                                break;
-                            }
-                        }
-                    }
-
-                    while (!candidate.IsEmpty)
-                    {
-                        int hash = candidate.CaseSensitiveHash32();
-                        if ((customSpecialCases is object && customSpecialCases.ContainsKey(hash)) ||
-                            IsSimpleSpecialCase(customSimpleSpecialCases, hash)
-                            || baseSpecialCases.ContainsKey(hash))
-                        {
-                            AddSplitPoint(ref splitPoints, ref splitPointsCount, offset, splitPoint - 1, SplitPointReason.Exception);
-                            candidate = new ReadOnlySpan<char>();
-                            offset = splitPoint + 1;
-                            continue;
-                        }
-                        else if (candidate.IsLikeURLorEmail())
-                        {
-                            AddSplitPoint(ref splitPoints, ref splitPointsCount, offset, splitPoint - 1, SplitPointReason.EmailOrUrl);
-                            candidate = new ReadOnlySpan<char>();
-                            offset = splitPoint + 1;
-                            continue;
-                        }
-                        else if (hasEmoji && candidate.IsEmoji(out var emojiLength))
-                        {
-                            AddSplitPoint(ref splitPoints, ref splitPointsCount, offset, offset + emojiLength - 1, SplitPointReason.Emoji);
-                            candidate = candidate.Slice(emojiLength);
-                            offset += emojiLength;
-                            continue;
-                        }
-                        else
-                        {
-                            if (candidate.Length == 1)
-                            {
-                                AddSplitPoint(ref splitPoints, ref splitPointsCount, offset, offset, SplitPointReason.SingleChar);
-                                candidate = new ReadOnlySpan<char>();
-                                offset = splitPoint + 1;
-                                continue;
-                            }
-
-                            if (!candidate.IsAllLetterOrDigit())
-                            {
-                                if (candidate.IsSentencePunctuation() || candidate.IsHyphen() || candidate.IsSymbol())
-                                {
-                                    AddSplitPoint(ref splitPoints, ref splitPointsCount, offset, splitPoint - 1, SplitPointReason.Punctuation);
-                                    candidate = new ReadOnlySpan<char>();
-                                    offset = splitPoint + 1;
-                                    continue;
-                                }
-
-                                int prefixLocation = FindPrefix(candidate);
-                                if (prefixLocation >= 0)
-                                {
-                                    AddSplitPoint(ref splitPoints, ref splitPointsCount, offset + prefixLocation, offset + prefixLocation, SplitPointReason.Prefix);
-                                    candidate = candidate.Slice(prefixLocation + 1);
-                                    offset += prefixLocation + 1;
-                                    continue;
-                                }
-
-                                var (sufixIndex, sufixLength) = FindSufix(candidate);
-
-                                if (sufixIndex > -1)
-                                {
-                                    AddSplitPoint(ref splitPoints, ref splitPointsCount, offset + sufixIndex, offset + sufixIndex + sufixLength - 1, SplitPointReason.Sufix);
-                                    candidate = candidate.Slice(0, sufixIndex);
-                                    splitPoint = offset + sufixIndex;
-                                    sufix_offset += sufixLength;
-                                    continue;
-                                }
-
-                                FindInfix(candidate, infixLocation);
-                                if (infixLocation.Count > 0)
-                                {
-                                    int in_offset = offset;
-
-                                    foreach (var (index, length) in infixLocation)
-                                    {
-                                        if ((offset + index - 1) >= in_offset)
-                                        {
-                                            AddSplitPoint(ref splitPoints, ref splitPointsCount, in_offset, offset + index - 1, SplitPointReason.Infix);
-                                        }
-
-                                        //Test if the remaining is not an exception first
-                                        if ((in_offset - offset + index) <= candidate.Length)
-                                        {
-                                            var rest = candidate.Slice(in_offset - offset + index);
-                                            int hashRest = rest.CaseSensitiveHash32();
-
-                                            if ((customSpecialCases is object && customSpecialCases.ContainsKey(hashRest)) ||
-                                                IsSimpleSpecialCase(customSimpleSpecialCases, hashRest) ||
-                                                baseSpecialCases.ContainsKey(hashRest))
-                                            {
-                                                in_offset = offset + index;
-                                                break;
-                                            }
-                                        }
-                                        in_offset = offset + index + length;
-                                        AddSplitPoint(ref splitPoints, ref splitPointsCount, offset + index, offset + index + length - 1, SplitPointReason.Infix);
-                                    }
-
-                                    candidate = candidate.Slice(in_offset - offset);
-
-                                    offset = in_offset;
-                                    continue;
-                                }
-                            }
-                        }
-
-                        AddSplitPoint(ref splitPoints, ref splitPointsCount, offset, splitPoint - 1, SplitPointReason.Normal);
-                        candidate = new ReadOnlySpan<char>();
-                        offset = splitPoint + 1;
-                    }
+                    rentedSplitPoints = splitPoints = ArrayPool<SplitPoint>.Shared.Rent(textSpan.Length / 4);
+                    FindSplitPoints(textSpan, ref splitPoints, ref splitPointsCount, sw, cancellationToken);
+                }
+                else
+                {
+                    //Words are not separated by spaces in (some of) this text, so there is about one every two chars
+                    rentedSplitPoints = splitPoints = ArrayPool<SplitPoint>.Shared.Rent(textSpan.Length / 2 + 4);
+                    var unspacedTokenizer = _unspacedTokenizer ??= new UnspacedTokenizer(this);
+                    unspacedTokenizer.FindSplitPoints(textSpan, unspacedBegin, span.Language, ref splitPoints, ref splitPointsCount, sw, cancellationToken);
                 }
 
-                int spanBegin = span.Begin;
-                int pB = int.MinValue, pE = int.MinValue;
-                span.ReserveTokens(splitPointsCount);
+                AddTokens(span, textSpan, splitPoints, splitPointsCount, sw, cancellationToken);
 
-#if NET5_0_OR_GREATER
-                var sortedSplitPoints = splitPoints.AsSpan(0, splitPointsCount);
-                if(splitPointsCount > 0)
-                {
-                    System.MemoryExtensions.Sort(sortedSplitPoints , _splitPointSorter);
-                }
-#else
-                var sortedSplitPoints = new List<SplitPoint>(splitPointsCount);
-                foreach(var sp in splitPoints.AsSpan(0, splitPointsCount))
-                {
-                    sortedSplitPoints.Add(sp);
-                }
-
-                sortedSplitPoints.Sort(_splitPointSorter);
-#endif
-
-                foreach (var sp in sortedSplitPoints)
-                {
-                    if (checkEvery++ % 1024 == 0)
-                    {
-                        if (timeout.Ticks > 0 && sw.GetElapsedTime() > timeout)
-                        {
-                            throw new TaskCanceledException("Timeout while parsing document");
-                        }
-                        cancellationToken.ThrowIfCancellationRequested();
-                    }
-
-                    int b = sp.Begin;
-                    int e = sp.End;
-
-                    if (pB == b && pE == e) { continue; }
-
-                    pB = b; pE = e;
-
-                    if (b > e)
-                    {
-#if DEBUG
-                        throw new InvalidOperationException($"Error processing text: '{span.Value}', found token with begin={b} and end={e}");
-#else
-                        continue; //Ignore this token
-#endif
-                    }
-
-                    while (char.IsWhiteSpace(textSpan[b]) && b < e) { b++; }
-
-                    while (char.IsWhiteSpace(textSpan[e]) && e > b) { e--; }
-
-                    int hash = textSpan.Slice(b, e - b + 1).CaseSensitiveHash32();
-
-                    if (e < b)
-                    {
-                        continue;
-                    }
-
-                    if (IsSimpleSpecialCase(customSimpleSpecialCases, hash))
-                    {
-                        span.AddTokenAsStruct(spanBegin + b, spanBegin + e);
-                    }
-                    else if ((customSpecialCases is object && customSpecialCases.TryGetValue(hash, out TokenizationException exp)) || baseSpecialCases.TryGetValue(hash, out exp))
-                    {
-                        if (exp.Replacements is null)
-                        {
-                            span.AddTokenAsStruct(spanBegin + b, spanBegin + e);
-                        }
-                        else
-                        {
-                            //TODO: Tokens begins and ends are being artificially placed here, check in the future how to better handle this
-                            int begin2 = spanBegin + b;
-                            for (int i = 0; i < exp.Replacements.Length; i++)
-                            {
-                                //Adds replacement tokens sequentially, consuming one char from the original document at a time, and
-                                //using the remaing chars in the last replacement token
-                                var tk = span.AddTokenAsStruct(begin2, ((i == exp.Replacements.Length - 1) ? (spanBegin + e) : begin2));
-                                tk.Replacement = exp.Replacements[i];
-                                begin2++;
-                            }
-                        }
-                    }
-                    else
-                    {
-                        var tk = span.AddTokenAsStruct(spanBegin + b, spanBegin + e);
-                        if (sp.Reason == SplitPointReason.EmailOrUrl && !DisableEmailOrURLCapture)
-                        {
-                            tk.AddEntityType(new EntityType("EmailOrURL", EntityTag.Single));
-                        }
-                    }
-                }
-                
                 ArrayPool<SplitPoint>.Shared.Return(rentedSplitPoints);
             }
             finally
@@ -540,7 +247,391 @@ namespace Catalyst.Models
             }
         }
 
-        private void AddSplitPoint(ref SplitPoint[] splitPoints, ref int splitPointsCount, int start, int end, SplitPointReason reason)
+        /// <summary>
+        /// Finds where to split a text whose words are separated by whitespace, appending to
+        /// <paramref name="splitPoints"/>. Called with the special cases locked for reading.
+        /// </summary>
+        internal void FindSplitPoints(ReadOnlySpan<char> textSpan, ref SplitPoint[] splitPoints, ref int splitPointsCount, ValueStopwatch sw, CancellationToken cancellationToken)
+        {
+            var timeout = Timeout;
+            int firstSplitPoint = splitPointsCount;
+
+            var customSpecialCases = _customSpecialCases;
+            var customSimpleSpecialCases = _customSimpleSpecialCases;
+            var baseSpecialCases = _baseSpecialCases;
+
+            //TODO: Finish conversion to tokenize also on BracketsCharacters
+
+            //var separators = CharacterClasses.WhitespacesAndBracketsCharacters;
+            var separators = CharacterClasses.WhitespaceCharacters;
+
+            bool hasEmoji = false;
+
+            for (int i = 0; i < textSpan.Length - 1; i++)
+            {
+                if (textSpan.Slice(i).IsEmoji(out _))
+                {
+                    hasEmoji = true; break;
+                }
+            }
+
+            var infixLocation = _infixLocation ??= new List<(int index, int length)>();
+
+            int offset = 0, sufix_offset = 0;
+            int checkEvery = 0;
+            bool insideSingleQuotes = false;
+            while (true)
+            {
+                if (splitPointsCount - firstSplitPoint > textSpan.Length)
+                {
+                    throw new InvalidOperationException(); //If we found more splitting points than actual characters on the span, we hit a bug in the tokenizer
+                }
+
+                if (checkEvery++ % 1024 == 0)
+                {
+                    if (timeout.Ticks > 0 && sw.GetElapsedTime() > timeout)
+                    {
+                        throw new TaskCanceledException("Timeout while parsing document");
+                    }
+                    cancellationToken.ThrowIfCancellationRequested();
+                }
+
+                offset += sufix_offset;
+                sufix_offset = 0;
+                if (offset > textSpan.Length) { break; }
+                
+                var splitPoint = textSpan.IndexOfAny(separators, offset);
+
+                ReadOnlySpan<char> candidate;
+
+                //TODO: Finish conversion to tokenize also on BracketsCharacters
+                //if (splitPoint >= 0)
+                //{
+                //    var c = textSpan[splitPoint];
+                //    switch (c)
+                //    {
+                //        case '(':
+                //        case ')':
+                //        case '[':
+                //        case ']':
+                //        case '{':
+                //        case '}':
+                //        {
+                //            AddSplitPoint(ref splitPoints, ref splitPointsCount, offset, splitPoint, SplitPointReason.Parenthesis);
+                //            offset++; continue;
+                //        }
+                //    }
+                //}
+
+
+                if (splitPoint == offset)
+                {
+                    //Happens on sequential separators
+                    offset++; continue;
+                }
+
+                if (splitPoint < 0)
+                {
+                    candidate = textSpan.Slice(offset);
+                    splitPoint = offset + candidate.Length;
+                    if (candidate.Length == 0) { break; }
+                }
+                else
+                {
+                    candidate = textSpan.Slice(offset, splitPoint - offset);
+                }
+
+                //Special case to split also at emojis
+                if (hasEmoji)
+                {
+                    for (int i = 0; i < (candidate.Length - 1); i++)
+                    {
+                        if (candidate.Slice(i).IsEmoji(out var emojiLength))
+                        {
+                            if (i == 0)
+                            {
+                                splitPoint = offset + emojiLength - 1;
+                                candidate = candidate.Slice(0, emojiLength);
+                            }
+                            else
+                            {
+                                // The word ends right before the emoji, so the split point is the emoji's first char.
+                                // Nothing sits between the two, unlike the whitespace a split point normally names,
+                                // so the one char the loop skips past a split point is given back here. Ending the
+                                // word one char earlier instead would drop its last letter ("door😀" -> "doo").
+                                splitPoint = offset + i;
+                                sufix_offset = -1;
+                                candidate = candidate.Slice(0, i);
+                            }
+                            break;
+                        }
+                    }
+                }
+
+                while (!candidate.IsEmpty)
+                {
+                    int hash = candidate.CaseSensitiveHash32();
+                    if ((customSpecialCases is object && customSpecialCases.ContainsKey(hash)) ||
+                        IsSimpleSpecialCase(customSimpleSpecialCases, hash)
+                        || baseSpecialCases.ContainsKey(hash))
+                    {
+                        AddSplitPoint(ref splitPoints, ref splitPointsCount, offset, splitPoint - 1, SplitPointReason.Exception);
+                        candidate = new ReadOnlySpan<char>();
+                        offset = splitPoint + 1;
+                        continue;
+                    }
+                    else if (candidate.IsLikeURLorEmail())
+                    {
+                        AddSplitPoint(ref splitPoints, ref splitPointsCount, offset, splitPoint - 1, SplitPointReason.EmailOrUrl);
+                        candidate = new ReadOnlySpan<char>();
+                        offset = splitPoint + 1;
+                        continue;
+                    }
+                    else if (hasEmoji && candidate.IsEmoji(out var emojiLength))
+                    {
+                        AddSplitPoint(ref splitPoints, ref splitPointsCount, offset, offset + emojiLength - 1, SplitPointReason.Emoji);
+                        candidate = candidate.Slice(emojiLength);
+                        offset += emojiLength;
+                        continue;
+                    }
+                    else
+                    {
+                        if (candidate.Length == 1)
+                        {
+                            if (!IsDirectionMark(candidate[0])) { AddSplitPoint(ref splitPoints, ref splitPointsCount, offset, offset, SplitPointReason.SingleChar); }
+                            candidate = new ReadOnlySpan<char>();
+                            offset = splitPoint + 1;
+                            continue;
+                        }
+
+                        if (!candidate.IsAllLetterOrDigit())
+                        {
+                            if (candidate.IsSentencePunctuation() || candidate.IsHyphen() || candidate.IsSymbol())
+                            {
+                                AddSplitPoint(ref splitPoints, ref splitPointsCount, offset, splitPoint - 1, SplitPointReason.Punctuation);
+                                candidate = new ReadOnlySpan<char>();
+                                offset = splitPoint + 1;
+                                continue;
+                            }
+
+                            //Invisible, and around a word rather than part of it
+                            if (IsDirectionMark(candidate[0]))
+                            {
+                                candidate = candidate.Slice(1);
+                                offset++;
+                                continue;
+                            }
+
+                            if (IsDirectionMark(candidate[candidate.Length - 1]))
+                            {
+                                candidate = candidate.Slice(0, candidate.Length - 1);
+                                splitPoint--;
+                                sufix_offset++;
+                                continue;
+                            }
+
+                            int prefixLocation = FindPrefix(candidate);
+                            if (prefixLocation >= 0)
+                            {
+                                insideSingleQuotes |= candidate[prefixLocation] == '\'';
+                                AddSplitPoint(ref splitPoints, ref splitPointsCount, offset + prefixLocation, offset + prefixLocation, SplitPointReason.Prefix);
+                                candidate = candidate.Slice(prefixLocation + 1);
+                                offset += prefixLocation + 1;
+                                continue;
+                            }
+
+                            var (sufixIndex, sufixLength) = FindSufix(candidate);
+
+                            if (sufixIndex > -1 && candidate[candidate.Length - 1] == '\'')
+                            {
+                                if (!insideSingleQuotes && EndsWithGeresh(candidate)) { sufixIndex = -1; }
+                                insideSingleQuotes = false;
+                            }
+
+                            if (sufixIndex > -1)
+                            {
+                                AddSplitPoint(ref splitPoints, ref splitPointsCount, offset + sufixIndex, offset + sufixIndex + sufixLength - 1, SplitPointReason.Sufix);
+                                candidate = candidate.Slice(0, sufixIndex);
+                                splitPoint = offset + sufixIndex;
+                                sufix_offset += sufixLength;
+                                continue;
+                            }
+
+                            bool endsQuote = splitPoint < textSpan.Length && textSpan[splitPoint] == '"' && (offset == 0 || textSpan[offset - 1] != '"');
+                            FindInfix(candidate, infixLocation, endsQuote);
+                            if (infixLocation.Count > 0)
+                            {
+                                int in_offset = offset;
+
+                                foreach (var (index, length) in infixLocation)
+                                {
+                                    if ((offset + index - 1) >= in_offset)
+                                    {
+                                        AddSplitPoint(ref splitPoints, ref splitPointsCount, in_offset, offset + index - 1, SplitPointReason.Infix);
+                                    }
+
+                                    //Test if the remaining is not an exception first
+                                    if ((in_offset - offset + index) <= candidate.Length)
+                                    {
+                                        var rest = candidate.Slice(in_offset - offset + index);
+                                        int hashRest = rest.CaseSensitiveHash32();
+
+                                        if ((customSpecialCases is object && customSpecialCases.ContainsKey(hashRest)) ||
+                                            IsSimpleSpecialCase(customSimpleSpecialCases, hashRest) ||
+                                            baseSpecialCases.ContainsKey(hashRest))
+                                        {
+                                            in_offset = offset + index;
+                                            break;
+                                        }
+                                    }
+                                    in_offset = offset + index + length;
+                                    AddSplitPoint(ref splitPoints, ref splitPointsCount, offset + index, offset + index + length - 1, SplitPointReason.Infix);
+                                }
+
+                                candidate = candidate.Slice(in_offset - offset);
+
+                                offset = in_offset;
+                                continue;
+                            }
+                        }
+                    }
+
+                    AddSplitPoint(ref splitPoints, ref splitPointsCount, offset, splitPoint - 1, SplitPointReason.Normal);
+                    candidate = new ReadOnlySpan<char>();
+                    offset = splitPoint + 1;
+                }
+            }
+        }
+
+        private void AddTokens(Span span, ReadOnlySpan<char> textSpan, SplitPoint[] splitPoints, int splitPointsCount, ValueStopwatch sw, CancellationToken cancellationToken)
+        {
+            var timeout = Timeout;
+            int checkEvery = 0;
+
+            var customSpecialCases = _customSpecialCases;
+            var customSimpleSpecialCases = _customSimpleSpecialCases;
+            var baseSpecialCases = _baseSpecialCases;
+
+            int spanBegin = span.Begin;
+            int pB = int.MinValue, pE = int.MinValue;
+            span.ReserveTokens(splitPointsCount);
+
+#if NET5_0_OR_GREATER
+            var sortedSplitPoints = splitPoints.AsSpan(0, splitPointsCount);
+            if(splitPointsCount > 0)
+            {
+                System.MemoryExtensions.Sort(sortedSplitPoints , _splitPointSorter);
+            }
+#else
+            var sortedSplitPoints = new List<SplitPoint>(splitPointsCount);
+            foreach(var sp in splitPoints.AsSpan(0, splitPointsCount))
+            {
+                sortedSplitPoints.Add(sp);
+            }
+
+            sortedSplitPoints.Sort(_splitPointSorter);
+#endif
+
+            foreach (var sp in sortedSplitPoints)
+            {
+                if (checkEvery++ % 1024 == 0)
+                {
+                    if (timeout.Ticks > 0 && sw.GetElapsedTime() > timeout)
+                    {
+                        throw new TaskCanceledException("Timeout while parsing document");
+                    }
+                    cancellationToken.ThrowIfCancellationRequested();
+                }
+
+                int b = sp.Begin;
+                int e = sp.End;
+
+                if (pB == b && pE == e) { continue; }
+
+                pB = b; pE = e;
+
+                if (b > e)
+                {
+#if DEBUG
+                    throw new InvalidOperationException($"Error processing text: '{span.Value}', found token with begin={b} and end={e}");
+#else
+                    continue; //Ignore this token
+#endif
+                }
+
+                while (char.IsWhiteSpace(textSpan[b]) && b < e) { b++; }
+
+                while (char.IsWhiteSpace(textSpan[e]) && e > b) { e--; }
+
+                int hash = textSpan.Slice(b, e - b + 1).CaseSensitiveHash32();
+
+                if (e < b)
+                {
+                    continue;
+                }
+
+                if (IsSimpleSpecialCase(customSimpleSpecialCases, hash))
+                {
+                    span.AddTokenAsStruct(spanBegin + b, spanBegin + e);
+                }
+                else if ((customSpecialCases is object && customSpecialCases.TryGetValue(hash, out TokenizationException exp)) || baseSpecialCases.TryGetValue(hash, out exp))
+                {
+                    if (exp.Replacements is null)
+                    {
+                        span.AddTokenAsStruct(spanBegin + b, spanBegin + e);
+                    }
+                    else
+                    {
+                        //TODO: Tokens begins and ends are being artificially placed here, check in the future how to better handle this
+                        int begin2 = spanBegin + b;
+                        for (int i = 0; i < exp.Replacements.Length; i++)
+                        {
+                            //Adds replacement tokens sequentially, consuming one char from the original document at a time, and
+                            //using the remaing chars in the last replacement token
+                            var tk = span.AddTokenAsStruct(begin2, ((i == exp.Replacements.Length - 1) ? (spanBegin + e) : begin2));
+                            tk.Replacement = exp.Replacements[i];
+                            begin2++;
+                        }
+                    }
+                }
+                else
+                {
+                    var tk = span.AddTokenAsStruct(spanBegin + b, spanBegin + e);
+                    if (sp.Reason == SplitPointReason.EmailOrUrl && !DisableEmailOrURLCapture)
+                    {
+                        tk.AddEntityType(new EntityType("EmailOrURL", EntityTag.Single));
+                    }
+                }
+            }
+        }
+
+        /// <summary>
+        /// Whether a model or the user asked for this word to be kept whole. Unlike the exceptions of the language
+        /// itself, these can name words that the text does not separate.
+        /// </summary>
+        internal bool IsCustomSpecialCase(ReadOnlySpan<char> word)
+        {
+            int hash = word.CaseSensitiveHash32();
+            return IsSimpleSpecialCase(_customSimpleSpecialCases, hash) || (_customSpecialCases is object && _customSpecialCases.ContainsKey(hash));
+        }
+
+        internal bool HasCustomSpecialCases
+        {
+            get
+            {
+                if (_customSpecialCases is object && _customSpecialCases.Count > 0) { return true; }
+                if (_customSimpleSpecialCases is object)
+                {
+                    foreach (var set in _customSimpleSpecialCases)
+                    {
+                        if (set.Count > 0) { return true; }
+                    }
+                }
+                return false;
+            }
+        }
+
+        internal static void AddSplitPoint(ref SplitPoint[] splitPoints, ref int splitPointsCount, int start, int end, SplitPointReason reason)
         {
             if (splitPoints.Length == splitPointsCount)
             {
@@ -566,6 +657,12 @@ namespace Catalyst.Models
 
             char f = s[s.Length - 1];
             char bf = s[s.Length - 2];
+
+            if (f == '«' && IsHebrewOrArabic(bf))
+            {
+                //Written right to left, this is the closing one
+                return (s.Length - 1, 1);
+            }
 
             if (f == '.')
             {
@@ -595,7 +692,7 @@ namespace Catalyst.Models
                 {
                     return (s.Length - 1, 1);
                 }
-                else if (char.IsLetter(bf) && !char.IsUpper(bf))
+                else if ((char.IsLetter(bf) && !char.IsUpper(bf)) || IsHebrewOrArabic(bf) || IsDirectionMark(bf)) //In these a word can also end in a vowel mark
                 {
                     return (s.Length - 1, 1);
                 }
@@ -636,7 +733,7 @@ namespace Catalyst.Models
                 //          'кг г мг м/с км/ч кПа Па мбар Кб КБ кб Мб МБ мб Гб ГБ гб Тб ТБ тб')
             }
 
-            if (CharacterClasses.PunctuationCharacters.Contains(f))
+            if (CharacterClasses.PunctuationCharacters.Contains(f) || CharacterClasses.OtherScriptsPunctuationCharacters.Contains(f))
             {
                 //Remove the final punctuation symbol
                 return (s.Length - 1, 1);
@@ -650,6 +747,22 @@ namespace Catalyst.Models
 
             return (-1, 0);
         }
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        private static bool IsHebrewOrArabic(char c) => c >= '\u0590' && c <= '\u06FF';
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        private static bool IsHebrewLetter(char c) => c >= '\u05D0' && c <= '\u05EA';
+
+        /// <summary>The letters Hebrew writes its article, prepositions and conjunctions with, attached to the next word.</summary>
+        private static bool IsHebrewPrefix(char c) => c is 'ה' or 'ב' or 'כ' or 'ל' or 'מ' or 'ו' or 'ש';
+
+        /// <summary>Whether an apostrophe that ends the word belongs to it, as in the Hebrew abbreviation "מס'". It could also close a quote.</summary>
+        private static bool EndsWithGeresh(ReadOnlySpan<char> s) => s.Length > 1 && s[s.Length - 1] == '\'' && IsHebrewLetter(s[s.Length - 2]);
+
+        /// <summary>The invisible marks that set the direction of the text around them, common in Hebrew and Arabic.</summary>
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        private static bool IsDirectionMark(char c) => c >= '\u061C' && (c == '\u061C' || c == '\u200E' || c == '\u200F' || (c >= '\u202A' && c <= '\u202E') || (c >= '\u2066' && c <= '\u2069'));
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         private static int FindPrefix(ReadOnlySpan<char> s)
@@ -671,12 +784,15 @@ namespace Catalyst.Models
             }
             else
             {
-                if (CharacterClasses.OtherPrefixInfixCharacters.Contains(b)) { return 0; }
+                if (CharacterClasses.OtherPrefixInfixCharacters.Contains(b) || CharacterClasses.OtherScriptsPunctuationCharacters.Contains(b)) { return 0; }
             }
             return -1;
         }
 
         private static InfixLocationSorter _infixLocationSorter = new();
+
+        // What follows the mark of a Hebrew acronym is one letter, or a short ending: דו"חות
+        private const int MIN_QUOTED_WORD = 4;
 
         //FindInfix clears it per candidate, so one list per thread does for every span this thread ever parses.
         [ThreadStatic] private static List<(int index, int length)> _infixLocation;
@@ -743,6 +859,10 @@ namespace Catalyst.Models
         internal static bool WouldSplit(ReadOnlySpan<char> candidate, Language language)
         {
             if (candidate.Length <= 1) { return false; }
+
+            // Where these words end is up to a statistical segmenter and the text around them.
+            if (UnspacedScripts.IndexOf(candidate) >= 0) { return true; }
+
             if (candidate.IsAllLetterOrDigit()) { return false; }
 
             // A word the language already has an exception for is handled by that exception: it stays whole
@@ -766,10 +886,12 @@ namespace Catalyst.Models
 
             if (candidate.IsSentencePunctuation() || candidate.IsHyphen() || candidate.IsSymbol()) { return false; }
 
+            if (IsDirectionMark(candidate[0]) || IsDirectionMark(candidate[candidate.Length - 1])) { return true; } //Not split, but dropped
+
             if (FindPrefix(candidate) >= 0) { return true; }
 
             var (sufixIndex, _) = FindSufix(candidate);
-            if (sufixIndex > -1) { return true; }
+            if (sufixIndex > -1 && !EndsWithGeresh(candidate)) { return true; }
 
             var infixes = _wouldSplitInfixes ??= new List<(int index, int length)>();
             FindInfix(candidate, infixes);
@@ -777,15 +899,15 @@ namespace Catalyst.Models
         }
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
-        private static void FindInfix(ReadOnlySpan<char> s, List<(int index, int length)> infixLocation)
+        private static void FindInfix(ReadOnlySpan<char> s, List<(int index, int length)> infixLocation, bool endsQuote = false)
         {
             infixLocation.Clear();
-            FindInfixNoOrder(s, infixLocation);
+            FindInfixNoOrder(s, infixLocation, endsQuote);
             infixLocation.Sort(_infixLocationSorter);
         }
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
-        private static void FindInfixNoOrder(ReadOnlySpan<char> s, List<(int index, int length)> infixLocation)
+        private static void FindInfixNoOrder(ReadOnlySpan<char> s, List<(int index, int length)> infixLocation, bool endsQuote)
         {
             //Split any [...] inside a word
 
@@ -823,6 +945,11 @@ namespace Catalyst.Models
                     //Split any symbol inside a word
                     if (c < 256 && CharacterClasses.ASCIIInfixCharacters.Contains(c))
                     {
+                        if ((c == '"' || c == '\'') && IsHebrewOrArabic(s[i - 1]) && IsHebrewOrArabic(s[i + 1])
+                            && !(c == '"' && endsQuote && L1 - i >= MIN_QUOTED_WORD))
+                        {
+                            continue; //Marks an acronym in Hebrew, like in צה"ל, unless it opens the quote that ends after this word: ב"מיקרוסופט"
+                        }
                         if (c == ':' && (i + 1 < L1) && s[i + 1] == '/' && s[i + 2] == '/')
                         {
                             continue;
@@ -838,9 +965,14 @@ namespace Catalyst.Models
                         infixLocation.Add((i, 1));
                         //}
                     }
-                    else if (c > 256 && CharacterClasses.SymbolCharacters.Contains(c))
+                    else if (c > 256 && (CharacterClasses.SymbolCharacters.Contains(c) || CharacterClasses.OtherScriptsPunctuationCharacters.Contains(c)))
                     {
+                        if ((c == '，' || c == '،') && char.IsDigit(s[i - 1]) && char.IsDigit(s[i + 1])) { continue; } //Part of a number
                         infixLocation.Add((i, 1));
+                    }
+                    else if (i <= 2 && (c == '-' || c == '\u05BE') && char.IsDigit(s[i + 1]) && IsHebrewPrefix(s[0]) && IsHebrewPrefix(s[i - 1]))
+                    {
+                        infixLocation.Add((i, 1)); //Hebrew joins its prepositions to a number with a hyphen: ב-2007
                     }
                 }
             }

@@ -10,3 +10,4 @@ using System.Runtime.CompilerServices;
 [assembly: System.Diagnostics.CodeAnalysis.SuppressMessage("Performance", "HAA0502:Explicit new reference type allocation", Justification = "<Pending>", Scope = "member", Target = "~F:Catalyst.Models.AbbreviationCapturer.DiscardOnlyLowerCase")]
 [assembly: System.Diagnostics.CodeAnalysis.SuppressMessage("Performance", "HAA0101:Array allocation for params parameter", Justification = "<Pending>", Scope = "member", Target = "~F:Catalyst.Models.AbbreviationCapturer.DiscardOnlyLowerCase")]
 [assembly: InternalsVisibleTo("Catalyst.Tests")]
+[assembly: InternalsVisibleTo("Catalyst.Training")]
