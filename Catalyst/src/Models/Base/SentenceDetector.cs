@@ -3,6 +3,7 @@ using Microsoft.Extensions.Logging;
 using Mosaik.Core;
 using System;
 using System.Collections.Generic;
+using System.Globalization;
 using System.Linq;
 using System.Runtime.CompilerServices;
 using System.Threading.Tasks;
@@ -111,12 +112,24 @@ namespace Catalyst.Models
 
             Span<int> features = stackalloc int[27];
 
+            var weights = Data?.Weights; //Null without a trained model, which leaves only the unambiguous sentence terminators
+
             for (int i = padding + 1; i < N - padding - 1; i++) //Skip BeginTokens and EndTokens, and first and last token of sentence
             {
                 if (paddedTokens[i].ValueAsSpan.IsSentencePunctuation())
                 {
-                    GetFeatures(paddedTokens, i, features);
-                    isSentenceEnd[i] = PredictTagFromFeatures(features, Data.Weights);
+                    if (EndsWithSentenceTerminator(paddedTokens[i].ValueAsSpan))
+                    {
+                        // No model needed for these, and no model knows them. The sentence takes along the quotes
+                        // and brackets it closes: "「そうですか。」" is one sentence.
+                        while (i + 1 < N - padding && IsClosing(paddedTokens[i + 1].ValueAsSpan)) { i++; }
+                        isSentenceEnd[i] = true;
+                    }
+                    else if (weights is object)
+                    {
+                        GetFeatures(paddedTokens, i, features);
+                        isSentenceEnd[i] = PredictTagFromFeatures(features, weights);
+                    }
                 }
                 cancellationToken.ThrowIfCancellationRequested();
             }
@@ -257,6 +270,14 @@ namespace Catalyst.Models
             ArrayPool<bool>.Shared.Return(rentedIsSentenceEnd);
             ArrayPool<Token>.Shared.Return(rentedTokens);
             ArrayPool<Token>.Shared.Return(rentedPaddedTokens);
+        }
+
+        private static bool EndsWithSentenceTerminator(ReadOnlySpan<char> token) => token.Length > 0 && CharacterClasses.SentenceTerminators.Contains(token[token.Length - 1]);
+
+        private static bool IsClosing(ReadOnlySpan<char> token)
+        {
+            return token.Length == 1 && (CharUnicodeInfo.GetUnicodeCategory(token[0]) is UnicodeCategory.ClosePunctuation or UnicodeCategory.FinalQuotePunctuation
+                                         || EndsWithSentenceTerminator(token));
         }
 
         public IEnumerable<IToken> SentenceDetectorTokenizer(string input)

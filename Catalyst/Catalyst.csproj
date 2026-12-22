@@ -24,6 +24,7 @@
   <ItemGroup>
     <None Remove="Resources\LanguageDetector.binz" />
     <EmbeddedResource Include="Resources\LanguageDetector.binz" />
+    <EmbeddedResource Include="Resources\Segmentation\*.dict" />
   </ItemGroup>
 
   <ItemGroup>
@@ -40,6 +41,10 @@
 
   <ItemGroup>
     <None Include="catalyst-logo.png">
+      <Pack>True</Pack>
+      <PackagePath></PackagePath>
+    </None>
+    <None Include="THIRD-PARTY-NOTICES.txt">
       <Pack>True</Pack>
       <PackagePath></PackagePath>
     </None>

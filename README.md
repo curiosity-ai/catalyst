@@ -13,6 +13,7 @@ _**catalyst**_ is a C# Natural Language Processing library built for speed. Insp
 - Fast, modern pure-C# NLP library, targeting [.NET 9 and .NET 10](https://dotnet.microsoft.com/download)
 - Cross-platform, runs anywhere [.NET core](https://dotnet.microsoft.com/download) is supported - Windows, Linux, macOS and even ARM
 - Non-destructive [tokenization](https://github.com/curiosity-ai/catalyst/blob/master/Catalyst/src/Models/Base/FastTokenizer.cs), >99.9% [RegEx-free](https://blog.codinghorror.com/regex-performance/), >1M tokens/s on a modern CPU
+- Word segmentation for Chinese, Japanese, Thai, Lao, Khmer and Burmese, [detected and applied automatically](https://github.com/curiosity-ai/catalyst/blob/master/docs/models.md#languages-without-spaces-between-words)
 - Named Entity Recognition ([gazeteer](https://github.com/curiosity-ai/catalyst/blob/master/Catalyst/src/Models/EntityRecognition/Spotter.cs), [rule-based](https://github.com/curiosity-ai/catalyst/blob/master/Catalyst/src/Models/EntityRecognition/PatternSpotter.cs) & [perceptron-based](https://github.com/curiosity-ai/catalyst/blob/master/Catalyst/src/Models/EntityRecognition/AveragePerceptronEntityRecognizer.cs))
 - Pre-trained models based on [Universal Dependencies](https://universaldependencies.org/) project
 - Custom models for learning [Abbreviations](https://github.com/curiosity-ai/catalyst/blob/master/Catalyst/src/Models/Special/AbbreviationCapturer.cs) & [Senses](https://github.com/curiosity-ai/catalyst/blob/master/Catalyst/src/Models/EntityRecognition/Spotter.cs#L214)

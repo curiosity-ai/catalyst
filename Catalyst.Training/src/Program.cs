@@ -47,6 +47,11 @@ namespace Catalyst.Training
                             }
 
 
+                            if (!string.IsNullOrWhiteSpace(options.IcuDictionaries))
+                            {
+                                PrepareWordDictionaries.Run(options.IcuDictionaries, options.SegmentationDirectory);
+                            }
+
                             if (!string.IsNullOrWhiteSpace(options.UniversalDependenciesPath))
                             {
                                 //await TrainSentenceDetector.Train(options.UniversalDependenciesPath, options.LanguagesDirectory);

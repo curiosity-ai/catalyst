@@ -13,6 +13,24 @@ The default tokenizer in Catalyst. It is highly efficient and non-destructive.
 var tokenizer = new FastTokenizer(Language.English);
 ```
 
+### Languages without spaces between words
+Chinese, Japanese, Thai, Lao, Khmer and Burmese need no other tokenizer. `FastTokenizer` checks every text for their characters with a vectorized scan and, when it finds any, hands it to an internal tokenizer that cuts the text where the script changes and splits each stretch into words. This does not depend on the language the tokenizer was created with, and everything in between (Latin words, numbers, URLs, emoji) follows the usual rules.
+
+| Text | How words are found | F1 against UD gold words |
+| --- | --- | --- |
+| Chinese | ICU's word list, most likely sequence of words | 0.78 (GSD), 0.79 (GSDSimp) |
+| Japanese | TinySegmenter's linear model | 0.88 (GSD) |
+| Thai | ICU's word list, fewest words | 0.76 (PUD), 0.83 (TUD) |
+| Lao, Khmer, Burmese | ICU's word lists, fewest words | not measured |
+| Arabic, Hebrew | the usual rules | 0.99 (PADT), 0.96 (HTB) |
+| Vietnamese | the usual rules: one token per syllable | 0.75 (VTB) |
+
+Han characters are read as Japanese when kana is next to them or the document is in Japanese, and as Chinese otherwise. The word lists are embedded in the library and each is loaded the first time it is needed; `PrepareWordDictionaries` in `Catalyst.Training` compiles them from ICU's sources.
+
+A spotter entry in these scripts is kept whole when it begins and ends where the segmenter puts a word boundary. If the text around it makes the segmenter cross one of its ends, it is not found.
+
+Marks that always end a sentence (`。` `！` `？` `؟` `۔` `។` `။`) split sentences without a trained model. Thai has no such mark, so a Thai text stays one sentence.
+
 ## Part-of-Speech (POS) Taggers
 
 POS taggers assign grammatical tags (e.g., Noun, Verb, Adjective) to each token. Catalyst uses [Universal Dependencies](https://universaldependencies.org/) for POS tagging.

@@ -33,6 +33,12 @@ namespace Catalyst.Training
         [Option("holdoffhungerdata", HelpText = "Path to the https://github.com/HoldOffHunger/convert-british-to-american-spellings/ repository root folder")]
         public string HoldOffHungerData { get; set; }
 
+        [Option("icudictionaries", HelpText = "Path to the icu4c/source/data/brkitr/dictionaries folder of https://github.com/unicode-org/icu")]
+        public string IcuDictionaries { get; set; }
+
+        [Option("segmentationdir", HelpText = "Path to write the word dictionaries to, Catalyst/Resources/Segmentation in the Catalyst project")]
+        public string SegmentationDirectory { get; set; }
+
         [Option('t', "token", HelpText = "Upload token for online repository")]
         public string Token { get; set; }
     }

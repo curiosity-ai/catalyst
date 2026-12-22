@@ -30,6 +30,17 @@ Two things are load-bearing and have tests:
   `ParityTests` catch regressions; raise one when the engine beats it, never lower one to make a change pass.
   That test project is the only place the old package is still referenced.
 
+## Text without spaces between words
+
+`FastTokenizer.Parse` scans for unspaced scripts (`UnspacedScripts.IndexOf`) and hands such text to its private
+`UnspacedTokenizer`, which gives everything between two runs of those scripts back to `FastTokenizer.FindSplitPoints`.
+`docs/models.md` has the approach and scores per language; the code is in `Catalyst/src/Models/Base/Segmentation/`.
+
+- **Text without these scripts must not get slower or tokenize differently**: the scan is all it may cost.
+- **Never look for the next space from every word.** Unspaced text can be one stretch of a whole document, so that
+  is quadratic; `UnspacedTokenizer` only ever passes the pieces between two runs to the whitespace rules.
+- `Catalyst/Resources/Segmentation/*.dict` are plain git files, not LFS, so they are there in any clone.
+
 ## Git LFS required for tests (model files)
 
 The `.bin` / `.binz` model files under `Languages/` and `Languages.ForTest/` are stored

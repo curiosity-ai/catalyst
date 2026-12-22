@@ -59,7 +59,11 @@ namespace Catalyst
         public static readonly HashSet<char> OpenQuotesCharacters  = new char[] { '\'', '"', '“', '`', '‘', '´', '‘', '«', '「', '『', '（', '〔', '【', '《', '〈' }.ToHashSet();
         public static readonly HashSet<char> CloseQuotesCharacters = new char[] { '\'', '"', '”', '´', '’', '‚', ',', '„', '»', '」', '』', '）', '〕', '】', '》', '〉' }.ToHashSet();
         //public static readonly char[] OpenQuotesCharacters  = new char[] { '\'', '"', '“', '`', '‘', '«' };
-        public static readonly HashSet<char> SentencePunctuationCharacters = new char[] { '…', ':', ';', '!', '?', '.'}.ToHashSet();
+        /// <summary>Punctuation of other scripts that always ends a sentence, unlike a full stop, which also abbreviates.</summary>
+        public static readonly HashSet<char> SentenceTerminators = new char[] { '。', '｡', '！', '？', '؟', '۔', '។', '៕', '။' }.ToHashSet();
+        public static readonly HashSet<char> SentencePunctuationCharacters = new char[] { '…', ':', ';', '!', '?', '.'}.Union(SentenceTerminators).ToHashSet();
+        /// <summary>Punctuation outside of ASCII that is never part of a word: Arabic, Chinese, Japanese, Khmer and Burmese, besides <see cref="SentenceTerminators"/>.</summary>
+        public static readonly HashSet<char> OtherScriptsPunctuationCharacters = new char[] { '،', '؛', '、', '､', '，', '：', '；', '・', '･', '〜', '～', '＂', '＇', '「', '」', '｢', '｣', '『', '』', '（', '）', '〔', '〕', '【', '】', '《', '》', '〈', '〉', '［', '］', '｛', '｝', '៖', '៘', '៙', '៚', '၊' }.Union(SentenceTerminators).ToHashSet();
         public static readonly HashSet<char> PunctuationCharacters = new char[] { '…', ',', ':', ';', '!', '?', '¿', '¡', '(', ')', '[', ']', '{', '}', '<', '>', '_', '#', '*', '&' }.ToHashSet();
         public static readonly HashSet<char> InvalidURLCharacters  = new char[] { '…', ';', '¿', '¡', '[', ']', '{', '}', '<', '>'}.ToHashSet();
         public static readonly HashSet<char> ValidURLCharacters    = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-._~:/?#[]@!$&'()*+,;=".ToCharArray().ToHashSet();
