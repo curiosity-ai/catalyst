@@ -29,7 +29,7 @@ Han characters are read as Japanese when kana is next to them or the document is
 
 A spotter entry in these scripts is kept whole when it begins and ends where the segmenter puts a word boundary. If the text around it makes the segmenter cross one of its ends, it is not found.
 
-Marks that always end a sentence (`。` `！` `？` `؟` `۔` `។` `။`) split sentences without a trained model. Thai has no such mark, so a Thai text stays one sentence.
+Marks that always end a sentence (`。` `！` `？` `؟` `۔` `។` `။`) split sentences without a trained model. Thai has no such mark, so a Thai text stays one sentence. The trained models only decide the ambiguous marks, such as the full stop.
 
 ## Part-of-Speech (POS) Taggers
 

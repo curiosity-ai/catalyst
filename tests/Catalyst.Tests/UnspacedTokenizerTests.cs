@@ -151,12 +151,23 @@ namespace Catalyst.Tests
         [InlineData(Language.Japanese, "「そうですか。」", "「そうですか。」")]
         [InlineData(Language.Japanese, "本当ですか！？はい。", "本当ですか！？|はい。")]
         [InlineData(Language.Chinese, "第3.5节", "第3.5节")]
+        [InlineData(Language.Japanese, "本当ですか!?はい。", "本当ですか!?|はい。")]
         public void SplitsSentencesWithoutAModel(Language language, string text, string expected)
         {
             var document = new Document(text, language);
             new FastTokenizer(language).Parse(document);
             new SentenceDetector(language, 0).Parse(document);
             Assert.Equal(expected, string.Join("|", document.Select(s => s.Value)));
+        }
+
+        [Fact]
+        public async Task ThaiAbbreviationsDoNotEndASentence()
+        {
+            English.Register();
+            var nlp      = await Pipeline.ForAsync(Language.Thai, tagger: false); // falls back to the English sentence detector
+            var document = new Document("ในปี พ.ศ. 2560 วันที่ 22 ก.พ. ผู้สื่อข่าว", Language.Thai);
+            nlp.ProcessSingle(document);
+            Assert.Single(document);
         }
 
         [Fact]
