@@ -279,6 +279,7 @@ namespace Catalyst.Models
 
             int offset = 0, sufix_offset = 0;
             int checkEvery = 0;
+            bool insideSingleQuotes = false;
             while (true)
             {
                 if (splitPointsCount - firstSplitPoint > textSpan.Length)
@@ -397,7 +398,7 @@ namespace Catalyst.Models
                     {
                         if (candidate.Length == 1)
                         {
-                            AddSplitPoint(ref splitPoints, ref splitPointsCount, offset, offset, SplitPointReason.SingleChar);
+                            if (!IsDirectionMark(candidate[0])) { AddSplitPoint(ref splitPoints, ref splitPointsCount, offset, offset, SplitPointReason.SingleChar); }
                             candidate = new ReadOnlySpan<char>();
                             offset = splitPoint + 1;
                             continue;
@@ -413,9 +414,26 @@ namespace Catalyst.Models
                                 continue;
                             }
 
+                            //Invisible, and around a word rather than part of it
+                            if (IsDirectionMark(candidate[0]))
+                            {
+                                candidate = candidate.Slice(1);
+                                offset++;
+                                continue;
+                            }
+
+                            if (IsDirectionMark(candidate[candidate.Length - 1]))
+                            {
+                                candidate = candidate.Slice(0, candidate.Length - 1);
+                                splitPoint--;
+                                sufix_offset++;
+                                continue;
+                            }
+
                             int prefixLocation = FindPrefix(candidate);
                             if (prefixLocation >= 0)
                             {
+                                insideSingleQuotes |= candidate[prefixLocation] == '\'';
                                 AddSplitPoint(ref splitPoints, ref splitPointsCount, offset + prefixLocation, offset + prefixLocation, SplitPointReason.Prefix);
                                 candidate = candidate.Slice(prefixLocation + 1);
                                 offset += prefixLocation + 1;
@@ -423,6 +441,12 @@ namespace Catalyst.Models
                             }
 
                             var (sufixIndex, sufixLength) = FindSufix(candidate);
+
+                            if (sufixIndex > -1 && candidate[candidate.Length - 1] == '\'')
+                            {
+                                if (!insideSingleQuotes && EndsWithGeresh(candidate)) { sufixIndex = -1; }
+                                insideSingleQuotes = false;
+                            }
 
                             if (sufixIndex > -1)
                             {
@@ -433,7 +457,8 @@ namespace Catalyst.Models
                                 continue;
                             }
 
-                            FindInfix(candidate, infixLocation);
+                            bool endsQuote = splitPoint < textSpan.Length && textSpan[splitPoint] == '"' && (offset == 0 || textSpan[offset - 1] != '"');
+                            FindInfix(candidate, infixLocation, endsQuote);
                             if (infixLocation.Count > 0)
                             {
                                 int in_offset = offset;
@@ -667,7 +692,7 @@ namespace Catalyst.Models
                 {
                     return (s.Length - 1, 1);
                 }
-                else if ((char.IsLetter(bf) && !char.IsUpper(bf)) || IsHebrewOrArabic(bf)) //In these a word can also end in a vowel mark
+                else if ((char.IsLetter(bf) && !char.IsUpper(bf)) || IsHebrewOrArabic(bf) || IsDirectionMark(bf)) //In these a word can also end in a vowel mark
                 {
                     return (s.Length - 1, 1);
                 }
@@ -727,6 +752,19 @@ namespace Catalyst.Models
         private static bool IsHebrewOrArabic(char c) => c >= '\u0590' && c <= '\u06FF';
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        private static bool IsHebrewLetter(char c) => c >= '\u05D0' && c <= '\u05EA';
+
+        /// <summary>The letters Hebrew writes its article, prepositions and conjunctions with, attached to the next word.</summary>
+        private static bool IsHebrewPrefix(char c) => c is 'ה' or 'ב' or 'כ' or 'ל' or 'מ' or 'ו' or 'ש';
+
+        /// <summary>Whether an apostrophe that ends the word belongs to it, as in the Hebrew abbreviation "מס'". It could also close a quote.</summary>
+        private static bool EndsWithGeresh(ReadOnlySpan<char> s) => s.Length > 1 && s[s.Length - 1] == '\'' && IsHebrewLetter(s[s.Length - 2]);
+
+        /// <summary>The invisible marks that set the direction of the text around them, common in Hebrew and Arabic.</summary>
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        private static bool IsDirectionMark(char c) => c >= '\u061C' && (c == '\u061C' || c == '\u200E' || c == '\u200F' || (c >= '\u202A' && c <= '\u202E') || (c >= '\u2066' && c <= '\u2069'));
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
         private static int FindPrefix(ReadOnlySpan<char> s)
         {
             if (s.IsEmpty) { return -1; }
@@ -752,6 +790,9 @@ namespace Catalyst.Models
         }
 
         private static InfixLocationSorter _infixLocationSorter = new();
+
+        // What follows the mark of a Hebrew acronym is one letter, or a short ending: דו"חות
+        private const int MIN_QUOTED_WORD = 4;
 
         //FindInfix clears it per candidate, so one list per thread does for every span this thread ever parses.
         [ThreadStatic] private static List<(int index, int length)> _infixLocation;
@@ -845,10 +886,12 @@ namespace Catalyst.Models
 
             if (candidate.IsSentencePunctuation() || candidate.IsHyphen() || candidate.IsSymbol()) { return false; }
 
+            if (IsDirectionMark(candidate[0]) || IsDirectionMark(candidate[candidate.Length - 1])) { return true; } //Not split, but dropped
+
             if (FindPrefix(candidate) >= 0) { return true; }
 
             var (sufixIndex, _) = FindSufix(candidate);
-            if (sufixIndex > -1) { return true; }
+            if (sufixIndex > -1 && !EndsWithGeresh(candidate)) { return true; }
 
             var infixes = _wouldSplitInfixes ??= new List<(int index, int length)>();
             FindInfix(candidate, infixes);
@@ -856,15 +899,15 @@ namespace Catalyst.Models
         }
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
-        private static void FindInfix(ReadOnlySpan<char> s, List<(int index, int length)> infixLocation)
+        private static void FindInfix(ReadOnlySpan<char> s, List<(int index, int length)> infixLocation, bool endsQuote = false)
         {
             infixLocation.Clear();
-            FindInfixNoOrder(s, infixLocation);
+            FindInfixNoOrder(s, infixLocation, endsQuote);
             infixLocation.Sort(_infixLocationSorter);
         }
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
-        private static void FindInfixNoOrder(ReadOnlySpan<char> s, List<(int index, int length)> infixLocation)
+        private static void FindInfixNoOrder(ReadOnlySpan<char> s, List<(int index, int length)> infixLocation, bool endsQuote)
         {
             //Split any [...] inside a word
 
@@ -902,9 +945,10 @@ namespace Catalyst.Models
                     //Split any symbol inside a word
                     if (c < 256 && CharacterClasses.ASCIIInfixCharacters.Contains(c))
                     {
-                        if ((c == '"' || c == '\'') && IsHebrewOrArabic(s[i - 1]) && IsHebrewOrArabic(s[i + 1]))
+                        if ((c == '"' || c == '\'') && IsHebrewOrArabic(s[i - 1]) && IsHebrewOrArabic(s[i + 1])
+                            && !(c == '"' && endsQuote && L1 - i >= MIN_QUOTED_WORD))
                         {
-                            continue; //Marks an acronym in Hebrew, like in צה"ל
+                            continue; //Marks an acronym in Hebrew, like in צה"ל, unless it opens the quote that ends after this word: ב"מיקרוסופט"
                         }
                         if (c == ':' && (i + 1 < L1) && s[i + 1] == '/' && s[i + 2] == '/')
                         {
@@ -925,6 +969,10 @@ namespace Catalyst.Models
                     {
                         if ((c == '，' || c == '،') && char.IsDigit(s[i - 1]) && char.IsDigit(s[i + 1])) { continue; } //Part of a number
                         infixLocation.Add((i, 1));
+                    }
+                    else if (i <= 2 && (c == '-' || c == '\u05BE') && char.IsDigit(s[i + 1]) && IsHebrewPrefix(s[0]) && IsHebrewPrefix(s[i - 1]))
+                    {
+                        infixLocation.Add((i, 1)); //Hebrew joins its prepositions to a number with a hyphen: ב-2007
                     }
                 }
             }

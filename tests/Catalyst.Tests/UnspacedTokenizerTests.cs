@@ -160,6 +160,33 @@ namespace Catalyst.Tests
             Assert.Equal(expected, string.Join("|", document.Select(s => s.Value)));
         }
 
+        [Theory]
+        [InlineData("מס' 5 רח' הרצל, וכו'.", "מס'|5|רח'|הרצל|,|וכו'|.")]
+        [InlineData("אמרו 'שלום עולם' לג'ורג'", "אמרו|'|שלום|עולם|'|לג'ורג'")]
+        [InlineData("ב-2007 עלו כ-30 בערוץ-7", "ב|-|2007|עלו|כ|-|30|בערוץ-7")]
+        [InlineData("עובד ב\"מיקרוסופט\"", "עובד|ב|\"|מיקרוסופט|\"")]
+        [InlineData("\"דובר צה\"ל\"", "\"|דובר|צה\"ל|\"")]
+        [InlineData("בית-המשפט העליון", "בית-המשפט|העליון")]
+        [InlineData("\u200Fשלום\u200F (עולם)\u200E, \u200F טוב\u200F.", "שלום|(|עולם|)|,|טוב|.")]
+        public void SplitsHebrew(string text, string expected)
+        {
+            Assert.Equal(expected, Tokens(text, Language.Hebrew));
+        }
+
+        [Theory]
+        [InlineData(Language.Thai)]
+        [InlineData(Language.Any)]
+        public void SplitsThaiSentencesAtSomeSpaces(Language language)
+        {
+            var document = new Document("ผมชอบกินข้าวผัดมากครับ เมื่อวานนี้ฝนตกหนัก ถนนจึงมีน้ำท่วม", language);
+            new FastTokenizer(language).Parse(document);
+            int tokens = document.TokensCount;
+            new SentenceDetector(language, 0).Parse(document);
+
+            Assert.Equal("ผมชอบกินข้าวผัดมากครับ", document.First().Value);
+            Assert.Equal(tokens, document.TokensCount);
+        }
+
         [Fact]
         public async Task ThaiAbbreviationsDoNotEndASentence()
         {

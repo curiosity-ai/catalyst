@@ -134,6 +134,11 @@ namespace Catalyst.Models
                 cancellationToken.ThrowIfCancellationRequested();
             }
 
+            if (ThaiSentences.HasThai(text))
+            {
+                ThaiSentences.FindEnds(text, tokensBegins, tokensEnds, Language == Language.Thai || document.Language == Language.Thai, isSentenceEnd.Slice(padding, tokens.Length));
+            }
+
             document.Clear();
 
             //Now split the original document at the right places
@@ -276,7 +281,7 @@ namespace Catalyst.Models
 
         private static bool EndsWithExclamationOrQuestion(ReadOnlySpan<char> token) => token.Length > 0 && token[token.Length - 1] is ('!' or '?');
 
-        // Thai ends its sentences with a space: a full stop after a Thai letter abbreviates, like in "พ.ศ. 2560".
+        // Thai ends its sentences with a space (see ThaiSentences): a full stop after a Thai letter abbreviates, like in "พ.ศ. 2560".
         private static bool IsThaiAbbreviation(ReadOnlySpan<char> previous, ReadOnlySpan<char> token)
         {
             return token.Length == 1 && token[0] == '.' && previous.Length > 0 && UnspacedScripts.Of(previous[previous.Length - 1]) == UnspacedScript.Thai;

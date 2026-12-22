@@ -25,6 +25,7 @@
     <None Remove="Resources\LanguageDetector.binz" />
     <EmbeddedResource Include="Resources\LanguageDetector.binz" />
     <EmbeddedResource Include="Resources\Segmentation\*.dict" />
+    <EmbeddedResource Include="Resources\Segmentation\*.sentences" />
   </ItemGroup>
 
   <ItemGroup>

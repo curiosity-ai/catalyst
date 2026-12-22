@@ -36,7 +36,13 @@ namespace Catalyst.Training
         [Option("icudictionaries", HelpText = "Path to the icu4c/source/data/brkitr/dictionaries folder of https://github.com/unicode-org/icu")]
         public string IcuDictionaries { get; set; }
 
-        [Option("segmentationdir", HelpText = "Path to write the word dictionaries to, Catalyst/Resources/Segmentation in the Catalyst project")]
+        [Option("thaisentences", HelpText = "Path to the *.jsonl files written by scripts/label_thai_sentences.py, to train the Thai sentence model")]
+        public string ThaiSentences { get; set; }
+
+        [Option("udthaitud", HelpText = "Path to a clone of https://github.com/UniversalDependencies/UD_Thai-TUD, to train the Thai sentence model")]
+        public string UniversalDependenciesThaiTud { get; set; }
+
+        [Option("segmentationdir", HelpText = "Path to write the word dictionaries and the Thai sentence model to, Catalyst/Resources/Segmentation in the Catalyst project")]
         public string SegmentationDirectory { get; set; }
 
         [Option('t', "token", HelpText = "Upload token for online repository")]
